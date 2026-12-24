@@ -23,6 +23,6 @@ jobs:
     timeout-minutes: 20
     steps:
       # Pinned so that a pull request can't change the code that reviews it.
-      - uses: soumenprogramming/ai-code-reviewer/github-action@c99fa5b7b3efb310c8ce6b978eedf6d30f107400
+      - uses: soumenprogramming/ai-code-reviewer/github-action@a497b2decdbcdfbf76dcdd6453fa09e243707504
         with:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
