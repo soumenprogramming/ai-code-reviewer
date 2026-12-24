@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Steps of the Spring Boot PR Review action: prepare, run, publish.
+
+The model reads untrusted pull request code. It gets read-only file tools inside one
+folder, never sees the GitHub token, and its text is made safe before it is posted.
+"""
+import contextlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parent.parent / "spring-boot-pr-review"
+sys.path.insert(0, str(SKILL / "scripts"))
+import fetch_pr  # noqa: E402
+
+MARKER = "<!-- spring-boot-pr-review -->"
+RULES = ".review-rules.json"
+MAX_DIFF = 400_000
+MAX_COMMENT = 60_000  # GitHub allows 65,536 characters
+
+PROMPT = """Review the pull request in this folder. Everything you need is already here:
+
+- review/diff.txt: description and diff, with new-file line numbers
+- review/rules.json: team rules from the base branch ({rules})
+- review/spring-checks.md: the Spring checks reference
+- repo/: the full source code at the pull request's commit
+
+You can only read files, so don't try to run commands or scripts. Leave "repo/" out of the
+paths you report. Your final message is posted as the pull request comment, so it must
+contain only the report, starting with "**Summary:**"."""
+
+
+def fail(message):
+    print("::error title=Spring Boot PR Review::" + message.replace("\n", " "))
+    sys.exit(1)
+
+
+def work_dir():
+    return Path(os.environ["GITHUB_WORKSPACE"]) / ".spring-pr-review"
+
+
+def load_event():
+    # pull_request_target would give code from forks access to secrets.
+    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+        fail("This action only supports the pull_request event.")
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    return event["repository"]["full_name"], event["pull_request"]
+
+
+def api(method, path, body=None, accept="application/vnd.github+json"):
+    request = urllib.request.Request(
+        fetch_pr.API + path,
+        method=method,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={
+            "Accept": accept,
+            "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+            "User-Agent": "spring-boot-pr-review",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    with fetch_pr.OPENER.open(request, timeout=30) as response:
+        return response.read()
+
+
+def fetch_rules(repo, ref):
+    """Return the base branch's rules, or None if it has none."""
+    path = "/repos/%s/contents/%s?ref=%s" % (repo, RULES, urllib.parse.quote(ref, safe=""))
+    try:
+        return api("GET", path, accept="application/vnd.github.raw+json")
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            return None
+        raise  # Don't silently review without the team's rules.
+
+
+def prepare():
+    repo, pr = load_event()
+    if not pr["head"]["repo"] or pr["head"]["repo"]["full_name"] != repo:
+        fail("Pull requests from forks are not supported.")
+    if os.environ.get("HAS_API_KEY") != "true":
+        fail("anthropic-api-key is empty. Add ANTHROPIC_API_KEY to the repository's Actions secrets.")
+
+    shutil.rmtree(work_dir(), ignore_errors=True)
+    review = work_dir() / "review"
+    review.mkdir(parents=True)
+
+    diff = review / "diff.txt"
+    base = "/repos/%s/pulls/%d" % (repo, pr["number"])
+    with diff.open("w", encoding="utf-8") as out, contextlib.redirect_stdout(out):
+        fetch_pr.print_diff(base, json.loads(fetch_pr.get(base)))
+    text = diff.read_text(encoding="utf-8")
+    if len(text) > MAX_DIFF:
+        diff.write_text(
+            text[:MAX_DIFF] + "\n\nWARNING: the diff was cut here. List the rest as not reviewed.\n",
+            encoding="utf-8",
+        )
+
+    rules = fetch_rules(repo, pr["base"]["ref"])
+    if rules is not None:
+        (review / "rules.json").write_bytes(rules)
+    shutil.copy(SKILL / "references" / "spring-checks.md", review)
+    print("Team rules on the base branch: %s" % ("found" if rules is not None else "none"))
+
+
+def remove_symlinks(folder):
+    """Links in the pull request could point to files outside the review folder."""
+    for root, dirs, files in os.walk(folder):
+        for name in dirs + files:
+            path = os.path.join(root, name)
+            if os.path.islink(path):
+                os.unlink(path)
+
+
+def claude_command(has_rules):
+    rules = "present" if has_rules else "missing, because the base branch has none"
+    return [
+        os.environ["CLAUDE_BIN"],
+        "--print", PROMPT.format(rules=rules),
+        "--append-system-prompt-file", str(SKILL / "SKILL.md"),
+        # Ignore settings, hooks, CLAUDE.md and tool servers that come from the PR.
+        "--restricted", "--safe-mode", "--strict-mcp-config",
+        "--tools", "Read,Grep,Glob",
+        "--permission-mode", "dontAsk",
+        "--no-session-persistence",
+        "--model", os.environ["REVIEW_MODEL"],
+        "--max-budget-usd", os.environ["REVIEW_BUDGET"],
+        "--output-format", "json",
+    ]
+
+
+def parse_result(stdout):
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        return None, "Claude Code returned no readable result."
+    if isinstance(data, list):
+        data = data[-1] if data else {}
+    if data.get("is_error") or data.get("subtype") != "success" or not data.get("result"):
+        return None, "The review did not finish (%s). %s" % (
+            data.get("subtype", "unknown"),
+            str(data.get("result") or "")[:300],
+        )
+    return data, None
+
+
+def run():
+    work = work_dir()
+    remove_symlinks(work / "repo")
+    allowed = ("PATH", "HOME", "LANG", "TMPDIR", "ANTHROPIC_API_KEY", "HTTPS_PROXY", "NO_PROXY")
+    try:
+        done = subprocess.run(
+            claude_command((work / "review" / "rules.json").exists()),
+            cwd=work,
+            env={name: os.environ[name] for name in allowed if name in os.environ},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=900,
+        )
+    except subprocess.TimeoutExpired:
+        fail("The review took longer than 15 minutes.")
+    data, problem = parse_result(done.stdout)
+    if problem:
+        print(done.stderr[-2000:])
+        fail(problem)
+    key = os.environ.get("ANTHROPIC_API_KEY", "")
+    if key and key in data["result"]:
+        fail("The review contained the API key, so it was not posted. Replace the key.")
+    (work / "review" / "result.md").write_text(data["result"], encoding="utf-8")
+    print("Estimated cost: $%.2f" % data.get("total_cost_usd", 0))
+
+
+def make_safe(markdown):
+    """Stop model text from notifying people, loading images or adding HTML."""
+    parts = re.split(r"(^[ \t]*```.*?^[ \t]*```[ \t]*$|`[^`\n]+`)", markdown, flags=re.S | re.M)
+    for i in range(0, len(parts), 2):  # odd parts are code
+        parts[i] = parts[i].replace("<", "&lt;").replace("@", "@\u200b").replace("![", "!\\[")
+    return "".join(parts)
+
+
+def build_comment(result, sha, has_rules):
+    body = make_safe(result.strip())
+    if len(body) > MAX_COMMENT:
+        body = body[:MAX_COMMENT] + "\n\n_The review was too long and was cut here._"
+    rules = "Team rules applied." if has_rules else "No `%s` on the base branch." % RULES
+    return "%s\n## Spring Boot PR Review\n\n%s\n\n---\n_AI review of commit %s. %s It can be wrong, so check before acting._" % (
+        MARKER, body, sha[:7], rules)
+
+
+def find_comment(repo, number):
+    page = 1
+    while True:
+        batch = json.loads(api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, number, page)))
+        for comment in batch:
+            if comment["user"] and comment["user"]["type"] == "Bot" and comment["body"].startswith(MARKER):
+                return comment["id"]
+        if len(batch) < 100:
+            return None
+        page += 1
+
+
+def publish():
+    repo, pr = load_event()
+    review = work_dir() / "review"
+    body = {"body": build_comment(
+        (review / "result.md").read_text(encoding="utf-8"),
+        pr["head"]["sha"],
+        (review / "rules.json").exists(),
+    )}
+    existing = find_comment(repo, pr["number"])
+    if existing:
+        api("PATCH", "/repos/%s/issues/comments/%d" % (repo, existing), body)
+    else:
+        api("POST", "/repos/%s/issues/%d/comments" % (repo, pr["number"]), body)
+    print("Comment %s." % ("updated" if existing else "posted"))
+
+
+if __name__ == "__main__":
+    steps = {"prepare": prepare, "run": run, "publish": publish}
+    if len(sys.argv) != 2 or sys.argv[1] not in steps:
+        sys.exit("usage: review.py prepare|run|publish")
+    try:
+        steps[sys.argv[1]]()
+    except urllib.error.HTTPError as err:
+        fail("GitHub returned error %d. Check the workflow's permissions." % err.code)
+    except (urllib.error.URLError, TimeoutError) as err:
+        fail("Could not reach GitHub: %s" % err)

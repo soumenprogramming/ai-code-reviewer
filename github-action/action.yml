@@ -1,0 +1,54 @@
+name: Spring Boot PR Review
+description: Reviews pull requests against your team's rules with Claude and posts one comment.
+
+inputs:
+  anthropic-api-key:
+    description: Anthropic API key. Store it as a repository secret.
+    required: true
+  github-token:
+    description: Token used to read the pull request and post the comment.
+    default: ${{ github.token }}
+  model:
+    description: Claude model to use.
+    default: claude-sonnet-5-6
+  max-budget-usd:
+    description: Approximate spending limit for one review, in US dollars.
+    default: "1.00"
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare the review
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        HAS_API_KEY: ${{ inputs.anthropic-api-key != '' }}
+      run: python3 "$GITHUB_ACTION_PATH/review.py" prepare
+
+    - name: Check out the pull request
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        path: .spring-pr-review/repo
+        token: ${{ inputs.github-token }}
+        persist-credentials: false
+
+    - name: Install Claude Code
+      shell: bash
+      # Pinned because the review depends on this version's lockdown flags.
+      run: npm install --silent --no-fund --no-audit --prefix "$RUNNER_TEMP/claude-code" @anthropic-ai/claude-code@2.1.358
+
+    # This step reads untrusted code, so it gets the API key but no GitHub token.
+    - name: Review
+      shell: bash
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        REVIEW_MODEL: ${{ inputs.model }}
+        REVIEW_BUDGET: ${{ inputs.max-budget-usd }}
+      run: CLAUDE_BIN="$RUNNER_TEMP/claude-code/node_modules/.bin/claude" python3 "$GITHUB_ACTION_PATH/review.py" run
+
+    - name: Post the comment
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: python3 "$GITHUB_ACTION_PATH/review.py" publish
