@@ -1,0 +1,26 @@
+{
+  "rulePacks": [
+    {
+      "name": "API",
+      "rules": [
+        "Controllers must not return JPA entities; use response DTOs.",
+        "Every request body must be validated.",
+        "List endpoints must be paginated with a maximum page size."
+      ]
+    },
+    {
+      "name": "Data",
+      "rules": [
+        "Every entity change must include a database migration.",
+        "Do not make HTTP calls inside a database transaction."
+      ]
+    },
+    {
+      "name": "Testing",
+      "rules": [
+        "Every bug fix must include a test that fails without the fix.",
+        "New endpoints must have an authorization test."
+      ]
+    }
+  ]
+}
