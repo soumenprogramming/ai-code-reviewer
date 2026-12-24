@@ -22,9 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./github-action
+      # Pinned so that a pull request can't change the code that reviews it.
+      - uses: soumenprogramming/ai-code-reviewer/github-action@c5508e07d905c8ae71f857aa7c44a5f634fa81ff
         with:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
