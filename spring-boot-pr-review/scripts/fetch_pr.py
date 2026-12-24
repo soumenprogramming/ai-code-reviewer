@@ -46,7 +46,7 @@ def get(path, accept="application/vnd.github+json"):
         hints = {
             401: "GITHUB_TOKEN is invalid or expired.",
             403: "Access denied or rate limit reached. Set GITHUB_TOKEN, or check its access.",
-            404: "Not found. If the repository is private, set a GITHUB_TOKEN that can read it.",
+            404: "Not found. If the file or PR should exist and the repository is private, set a GITHUB_TOKEN that can read it.",
             429: "Rate limit reached. Try again later.",
         }
         sys.exit("GitHub error %d: %s" % (err.code, hints.get(err.code, "Try again later.")))
@@ -70,12 +70,15 @@ def number_lines(patch):
     return "\n".join(out)
 
 
-def print_file(pr, path):
-    if not pr["head"]["repo"]:
+def print_file(pr, path, side):
+    source = pr[side]
+    if not source["repo"]:
         sys.exit("The PR's source repository was deleted, so files can't be read.")
+    # The base branch as it is now; the PR at its exact commit.
+    ref = source["ref"] if side == "base" else source["sha"]
     raw = get(
         "/repos/%s/contents/%s?ref=%s"
-        % (pr["head"]["repo"]["full_name"], urllib.parse.quote(path), pr["head"]["sha"]),
+        % (source["repo"]["full_name"], urllib.parse.quote(path), urllib.parse.quote(ref, safe="")),
         "application/vnd.github.raw+json",
     )
     for number, line in enumerate(raw.decode("utf-8", "replace").splitlines(), 1):
@@ -119,7 +122,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", help="https://github.com/OWNER/REPO/pull/NUMBER")
     parser.add_argument("--file", help="print this whole file as it is in the PR")
+    parser.add_argument("--base", action="store_true", help="read --file from the base branch instead")
     args = parser.parse_args()
+    if args.base and not args.file:
+        parser.error("--base needs --file")
 
     match = PR_URL.fullmatch(args.url.strip())
     if not match:
@@ -127,7 +133,7 @@ def main():
     base = "/repos/%s/%s/pulls/%s" % match.groups()
     pr = json.loads(get(base))
     if args.file:
-        print_file(pr, args.file)
+        print_file(pr, args.file, "base" if args.base else "head")
     else:
         print_diff(base, pr)
 
