@@ -50,7 +50,7 @@ The skill is available under the [MIT License](spring-boot-pr-review/LICENSE).
 
 ## GitHub Action: Automatic PR Reviews
 
-[`github-action`](github-action/) runs the same review on every pull request and posts one comment, including a result for each of your team's rules. It uses your own Anthropic API key. See the [setup guide](github-action/README.md).
+[`github-action`](github-action/) runs the same review on every pull request and posts one comment, including a result for each of your team's rules. It uses your own OpenAI or Anthropic API key. See the [setup guide](github-action/README.md).
 
 ## Tech Stack
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
+import openai_review
 import review
 
 
@@ -35,7 +36,8 @@ class ReviewTest(unittest.TestCase):
             "GITHUB_EVENT_PATH": str(self.root / "event.json"),
             "GITHUB_EVENT_NAME": "pull_request",
             "GITHUB_TOKEN": "gh-token",
-            "HAS_API_KEY": "true",
+            "HAS_OPENAI_KEY": "true",
+            "OPENAI_API_KEY": "",
         }
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
@@ -56,8 +58,10 @@ class ReviewTest(unittest.TestCase):
         self.event(pr(None))
         self.assert_fails(review.prepare, "forks")
         self.event(pr())
-        with mock.patch.dict(os.environ, HAS_API_KEY="false"):
-            self.assert_fails(review.prepare, "ANTHROPIC_API_KEY")
+        with mock.patch.dict(os.environ, HAS_OPENAI_KEY="false"):
+            self.assert_fails(review.prepare, "both are empty")
+        with mock.patch.dict(os.environ, HAS_ANTHROPIC_KEY="true"):
+            self.assert_fails(review.prepare, "not both")
         with mock.patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request_target"):
             self.assert_fails(review.prepare, "pull_request event")
 
@@ -134,6 +138,99 @@ class ReviewTest(unittest.TestCase):
     def test_updates_existing_comment(self):
         bot = {"id": 9, "user": {"type": "Bot"}, "body": review.MARKER + "old"}
         self.assertEqual(("PATCH", "/repos/acme/shop/issues/comments/9"), self.publish([bot])[:2])
+
+
+def reply(*output, status="completed", tokens=1000):
+    return {"status": status, "output": list(output),
+            "usage": {"input_tokens": tokens, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 100}}
+
+
+def call(name, **arguments):
+    return {"type": "function_call", "call_id": "c1", "name": name, "arguments": json.dumps(arguments)}
+
+
+REPORT = {"type": "message", "content": [{"type": "output_text", "text": "**Summary:** fine"}]}
+
+
+class OpenAiTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name) / "work"
+        (self.work / "repo").mkdir(parents=True)
+        (self.work / "repo" / "App.java").write_text("class App {\n  int x;\n}\n")
+        (Path(temp.name) / "secret.txt").write_text("secret")
+
+    def review(self, *replies, budget=1.0):
+        # Copy each request, because the history keeps growing afterwards.
+        self.sent, queue = [], list(replies)
+
+        def post(key, body, deadline):
+            self.sent.append(json.loads(json.dumps(body)))
+            return queue.pop(0)
+
+        with mock.patch.object(openai_review, "post", side_effect=post):
+            return openai_review.review("key", "gpt-6.2-sol", budget, "skill", "prompt", self.work)
+
+    def test_tool_result_and_reasoning_are_sent_back(self):
+        thinking = {"type": "reasoning", "id": "r1", "encrypted_content": "abc"}
+        ask = call("read_file", path="repo/App.java", start_line=2)
+        text, cost = self.review(reply(thinking, ask), reply(REPORT))
+        self.assertEqual("**Summary:** fine", text)
+        self.assertAlmostEqual(0.006, cost)
+        second = self.sent[1]["input"]
+        self.assertEqual([thinking, ask], second[1:3])
+        self.assertEqual("c1", second[3]["call_id"])
+        self.assertIn("     2   int x;", second[3]["output"])
+        self.assertFalse(self.sent[0]["store"])
+
+    def test_tools_cannot_leave_the_folder(self):
+        (self.work / "repo" / "link").symlink_to(self.work.parent / "secret.txt")
+        for path in ("../secret.txt", str(self.work.parent / "secret.txt"), "repo/link"):
+            for ask in (call("read_file", path=path, start_line=1), call("search", pattern="secret", path=path),
+                        call("list_files", path=path)):
+                self.assertIn("outside the review folder", openai_review.call_tool(self.work, ask))
+
+    def test_search_list_and_bad_calls(self):
+        run = lambda ask: openai_review.call_tool(self.work, ask)
+        self.assertEqual("repo/App.java:2:  int x;", run(call("search", pattern="int +x", path="repo")))
+        self.assertEqual("(no matches)", run(call("search", pattern="--version", path=".")))
+        self.assertEqual("repo/App.java", run(call("list_files", path=".")))
+        for bad in (call("search", pattern="(", path="."), call("read_file", path="none", start_line=1),
+                    call("shell", command="ls"), call("read_file", wrong=1)):
+            self.assertTrue(run(bad).startswith("Error"), run(bad))
+
+    def test_asks_for_report_before_budget_runs_out(self):
+        ask = call("list_files", path=".")
+        self.review(reply(ask, tokens=350_000), reply(REPORT))
+        self.assertEqual(["auto", "none"], [body["tool_choice"] for body in self.sent])
+
+    def test_stops_at_budget_and_on_incomplete_answers(self):
+        with self.assertRaisesRegex(openai_review.ReviewError, "limit"):
+            self.review(reply(call("list_files", path="."), tokens=600_000))
+        with self.assertRaisesRegex(openai_review.ReviewError, "did not finish"):
+            self.review(reply(REPORT, status="incomplete"))
+
+    def post_with(self, *results):
+        with mock.patch.object(openai_review.OPENER, "open", side_effect=results) as opened, \
+                mock.patch.object(openai_review.time, "sleep"):
+            try:
+                return openai_review.post("k", {}, openai_review.time.monotonic() + 900), opened.call_count
+            except openai_review.ReviewError as err:
+                return str(err), opened.call_count
+
+    def test_retries_only_temporary_errors(self):
+        def error(status, code):
+            body = io.BytesIO(json.dumps({"error": {"type": code, "code": code, "message": "m"}}).encode())
+            return urllib.error.HTTPError("u", status, "m", {}, body)
+        ok = mock.MagicMock()
+        ok.__enter__.return_value.read.return_value = b'{"a": 1}'
+        self.assertEqual(({"a": 1}, 3), self.post_with(error(429, "rate_limit_exceeded"), error(503, "x"), ok))
+        for status, code, text in ((401, "invalid_api_key", "rejected"), (429, "insufficient_quota", "no credit"),
+                                   (400, "bad", "refused")):
+            message, count = self.post_with(error(status, code))
+            self.assertIn(text, message)
+            self.assertEqual(1, count)
 
 
 if __name__ == "__main__":

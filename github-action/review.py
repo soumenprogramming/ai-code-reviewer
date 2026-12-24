@@ -19,9 +19,11 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parent.parent / "spring-boot-pr-review"
 sys.path.insert(0, str(SKILL / "scripts"))
 import fetch_pr  # noqa: E402
+import openai_review  # noqa: E402
 
 MARKER = "<!-- spring-boot-pr-review -->"
 RULES = ".review-rules.json"
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-6"
 MAX_DIFF = 400_000
 MAX_COMMENT = 60_000  # GitHub allows 65,536 characters
 
@@ -85,8 +87,10 @@ def prepare():
     repo, pr = load_event()
     if not pr["head"]["repo"] or pr["head"]["repo"]["full_name"] != repo:
         fail("Pull requests from forks are not supported.")
-    if os.environ.get("HAS_API_KEY") != "true":
-        fail("anthropic-api-key is empty. Add ANTHROPIC_API_KEY to the repository's Actions secrets.")
+    keys = [os.environ.get(name) == "true" for name in ("HAS_OPENAI_KEY", "HAS_ANTHROPIC_KEY")]
+    if sum(keys) != 1:
+        fail("Set either openai-api-key or anthropic-api-key%s. Check the repository's Actions secrets."
+             % (", not both" if all(keys) else "; both are empty"))
 
     shutil.rmtree(work_dir(), ignore_errors=True)
     review = work_dir() / "review"
@@ -119,18 +123,17 @@ def remove_symlinks(folder):
                 os.unlink(path)
 
 
-def claude_command(has_rules):
-    rules = "present" if has_rules else "missing, because the base branch has none"
+def claude_command(prompt):
     return [
         os.environ["CLAUDE_BIN"],
-        "--print", PROMPT.format(rules=rules),
+        "--print", prompt,
         "--append-system-prompt-file", str(SKILL / "SKILL.md"),
         # Ignore settings, hooks, CLAUDE.md and tool servers that come from the PR.
         "--restricted", "--safe-mode", "--strict-mcp-config",
         "--tools", "Read,Grep,Glob",
         "--permission-mode", "dontAsk",
         "--no-session-persistence",
-        "--model", os.environ["REVIEW_MODEL"],
+        "--model", os.environ.get("REVIEW_MODEL") or DEFAULT_CLAUDE_MODEL,
         "--max-budget-usd", os.environ["REVIEW_BUDGET"],
         "--output-format", "json",
     ]
@@ -151,13 +154,12 @@ def parse_result(stdout):
     return data, None
 
 
-def run():
-    work = work_dir()
-    remove_symlinks(work / "repo")
+def run_claude(prompt, work):
+    """Return the report and its estimated cost."""
     allowed = ("PATH", "HOME", "LANG", "TMPDIR", "ANTHROPIC_API_KEY", "HTTPS_PROXY", "NO_PROXY")
     try:
         done = subprocess.run(
-            claude_command((work / "review" / "rules.json").exists()),
+            claude_command(prompt),
             cwd=work,
             env={name: os.environ[name] for name in allowed if name in os.environ},
             stdin=subprocess.DEVNULL,
@@ -171,11 +173,34 @@ def run():
     if problem:
         print(done.stderr[-2000:])
         fail(problem)
-    key = os.environ.get("ANTHROPIC_API_KEY", "")
-    if key and key in data["result"]:
-        fail("The review contained the API key, so it was not posted. Replace the key.")
-    (work / "review" / "result.md").write_text(data["result"], encoding="utf-8")
-    print("Estimated cost: $%.2f" % data.get("total_cost_usd", 0))
+    return data["result"], data.get("total_cost_usd", 0)
+
+
+def run_openai(prompt, work):
+    try:
+        return openai_review.review(
+            os.environ["OPENAI_API_KEY"],
+            os.environ.get("REVIEW_MODEL") or openai_review.DEFAULT_MODEL,
+            float(os.environ["REVIEW_BUDGET"]),
+            (SKILL / "SKILL.md").read_text(encoding="utf-8"),
+            prompt,
+            work,
+        )
+    except openai_review.ReviewError as err:
+        fail(str(err))
+
+
+def run():
+    work = work_dir()
+    remove_symlinks(work / "repo")
+    has_rules = (work / "review" / "rules.json").exists()
+    prompt = PROMPT.format(rules="present" if has_rules else "missing, because the base branch has none")
+    result, cost = (run_openai if os.environ.get("OPENAI_API_KEY") else run_claude)(prompt, work)
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        if os.environ.get(name) and os.environ[name] in result:
+            fail("The review contained the API key, so it was not posted. Replace the key.")
+    (work / "review" / "result.md").write_text(result, encoding="utf-8")
+    print("Estimated cost: $%.2f" % cost)
 
 
 def make_safe(markdown):

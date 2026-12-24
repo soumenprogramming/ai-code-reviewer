@@ -1,14 +1,14 @@
 # Spring Boot PR Review Action
 
-Reviews each pull request with Claude, checks it against your team's rules, and posts one
+Reviews each pull request with OpenAI or Claude, checks it against your team's rules, and posts one
 comment. New commits update the same comment. Reviews are advice only and don't block merging.
 
 ## Set up
 
-1. Create an API key in the [Claude Console](https://platform.claude.com/) and set a monthly
-   spending limit there.
+1. Create an API key with [OpenAI](https://platform.openai.com/) or in the
+   [Claude Console](https://platform.claude.com/), and set a monthly spending limit there.
 2. In your GitHub repository, open **Settings > Secrets and variables > Actions** and add the
-   key as a secret named `ANTHROPIC_API_KEY`.
+   key as a secret named `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`.
 3. Add this file as `.github/workflows/pr-review.yml`:
 
    ```yaml
@@ -37,7 +37,9 @@ comment. New commits update the same comment. Reviews are advice only and don't 
        steps:
          - uses: soumenprogramming/ai-code-reviewer/github-action@main
            with:
-             anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+             openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+             # Or, for Claude:
+             # anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
    ```
 
    `@main` always uses the latest version. For production, replace `main` with a full commit
@@ -51,14 +53,15 @@ comment. New commits update the same comment. Reviews are advice only and don't 
 
 | Input | Default | Purpose |
 |---|---|---|
-| `anthropic-api-key` | required | Your Anthropic API key |
-| `model` | `claude-sonnet-5-6` | Claude model to use |
+| `openai-api-key` | | Your OpenAI API key. Set this or the next one, not both |
+| `anthropic-api-key` | | Your Anthropic API key |
+| `model` | `gpt-6.2-sol` or `claude-sonnet-5-6` | Model to use, matching your key |
 | `max-budget-usd` | `1.00` | Approximate limit for one review; a review that reaches it fails without a comment |
 | `github-token` | the workflow's token | Reads the pull request and posts the comment |
 
 ## Safety and limits
 
-- Your code is sent to Anthropic's API for review.
+- Your code is sent to the API of the provider whose key you use.
 - The model can only read files in the review folder. It can't run commands, and it never
   receives the GitHub token. Settings, hooks and `CLAUDE.md` files in the pull request are
   ignored.
