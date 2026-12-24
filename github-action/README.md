@@ -56,7 +56,7 @@ comment. New commits update the same comment. Reviews are advice only and don't 
 | `openai-api-key` | | Your OpenAI API key. Set this or the next one, not both |
 | `anthropic-api-key` | | Your Anthropic API key |
 | `model` | `gpt-6.2-sol` or `claude-sonnet-5-6` | Model to use, matching your key |
-| `max-budget-usd` | `1.00` | Approximate limit for one review. The last answer can go slightly over; a review that runs out before finishing its report fails without a comment |
+| `max-budget-usd` | `1.00` | Approximate limit for one review. Spending is checked after each AI request, so one request can go over it, and very small limits such as `0.01` don't work well; a review that runs out before finishing its report fails without a comment |
 
 ## Safety and limits
 
