@@ -25,6 +25,29 @@ The app is running at [https://ai-code-reviewer-389730946099.asia-south1.run.app
 - Two UI modes: code review and pull request review
 - Tests for core service behavior, language detection, and endpoint validation
 
+## Agent Skill: Spring Boot PR Review
+
+[`spring-boot-pr-review`](spring-boot-pr-review/) is a standalone skill for AI coding agents such as Claude Code. It reviews Spring Boot pull requests for problems with transactions, JPA, security, validation, database migrations and Boot 3/4 upgrades, and can apply your team's own rules.
+
+It does not need this app or an OpenAI key. Fetching GitHub PRs needs Python 3.9+. Public PRs work without a token; for private ones, set `GITHUB_TOKEN`.
+
+Install it for Claude Code from the root of this repository:
+
+```bash
+mkdir -p ~/.claude/skills
+cp -R spring-boot-pr-review ~/.claude/skills/
+```
+
+Then start a new session and run:
+
+```text
+/spring-boot-pr-review https://github.com/OWNER/REPO/pull/123
+```
+
+To add team rules, copy [`review-rules.example.json`](spring-boot-pr-review/assets/review-rules.example.json) to `.review-rules.json` in the root of the project you want reviewed, then edit it.
+
+The skill is available under the [MIT License](spring-boot-pr-review/LICENSE).
+
 ## Tech Stack
 
 - Java 17
