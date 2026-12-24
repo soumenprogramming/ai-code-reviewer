@@ -76,6 +76,21 @@ class ReviewTest(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError):
                 review.fetch_rules("acme/shop", "main")
 
+    def prepare_with_head(self, sha):
+        details = {"title": "t", "html_url": "u", "base": {"ref": "main"}, "head": {"sha": sha},
+                   "changed_files": 0, "additions": 0, "deletions": 0, "body": None}
+        get = lambda path: json.dumps([] if "/files" in path else details).encode()
+        with mock.patch.object(review.fetch_pr, "get", side_effect=get), \
+                mock.patch.object(review, "fetch_rules", return_value=b"{}"):
+            review.prepare()
+
+    def test_prepare_refuses_a_diff_from_a_newer_commit(self):
+        with redirect_stdout(io.StringIO()):
+            self.prepare_with_head("abcdef1234567")
+        folder = review.work_dir() / "review"
+        self.assertEqual(["diff.txt", "rules.json", "spring-checks.md"], sorted(os.listdir(folder)))
+        self.assert_fails(lambda: self.prepare_with_head("newer"), "out of date")
+
     def test_symlinks_are_removed(self):
         repo = self.root / "repo"
         repo.mkdir()

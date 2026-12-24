@@ -100,6 +100,9 @@ def prepare():
     base = "/repos/%s/pulls/%d" % (repo, pr["number"])
     with diff.open("w", encoding="utf-8") as out, contextlib.redirect_stdout(out):
         fetch_pr.print_diff(base, json.loads(fetch_pr.get(base)))
+    # GitHub always serves the newest diff, which must match the commit being checked out.
+    if json.loads(fetch_pr.get(base))["head"]["sha"] != pr["head"]["sha"]:
+        fail("New commits were pushed, so this review is out of date. The run for the newest commit replaces it.")
     text = diff.read_text(encoding="utf-8")
     if len(text) > MAX_DIFF:
         diff.write_text(

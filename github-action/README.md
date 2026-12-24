@@ -56,8 +56,7 @@ comment. New commits update the same comment. Reviews are advice only and don't 
 | `openai-api-key` | | Your OpenAI API key. Set this or the next one, not both |
 | `anthropic-api-key` | | Your Anthropic API key |
 | `model` | `gpt-6.2-sol` or `claude-sonnet-5-6` | Model to use, matching your key |
-| `max-budget-usd` | `1.00` | Approximate limit for one review; a review that reaches it fails without a comment |
-| `github-token` | the workflow's token | Reads the pull request and posts the comment |
+| `max-budget-usd` | `1.00` | Approximate limit for one review. The last answer can go slightly over; a review that runs out before finishing its report fails without a comment |
 
 ## Safety and limits
 
