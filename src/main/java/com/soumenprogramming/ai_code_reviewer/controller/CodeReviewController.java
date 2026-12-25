@@ -15,6 +15,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.List;
+
 @RestController
 @RequestMapping("/api")
 public class CodeReviewController {
@@ -39,6 +41,16 @@ public class CodeReviewController {
 		validateCodeReviewRequest(request);
 		String review = codeReviewService.reviewCode(request);
 		return new CodeReviewResponse(review);
+	}
+
+	@PostMapping("/review-batch")
+	@ResponseStatus(HttpStatus.OK)
+	public List<CodeReviewResponse> reviewBatch(@RequestBody List<CodeReviewRequest> requests) {
+		log.info("Reviewing batch: {}", requests);
+		return requests.stream()
+				.map(codeReviewService::reviewCode)
+				.map(CodeReviewResponse::new)
+				.toList();
 	}
 
 	@PostMapping("/review-pr")
