@@ -1,0 +1,25 @@
+{
+  "rulePacks": [
+    {
+      "name": "API",
+      "rules": [
+        "Every endpoint must reject missing or blank input with HTTP 400 before calling a service.",
+        "Endpoints that accept a list must limit its size.",
+        "GET endpoints must not read a request body."
+      ]
+    },
+    {
+      "name": "Security",
+      "rules": [
+        "Never log submitted source code, tokens or API keys.",
+        "API keys and tokens must come from environment variables, never from source code."
+      ]
+    },
+    {
+      "name": "Testing",
+      "rules": [
+        "Every new endpoint must have tests for both valid and invalid input."
+      ]
+    }
+  ]
+}

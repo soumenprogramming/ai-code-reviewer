@@ -76,3 +76,7 @@ comment. New commits update the same comment. Reviews are advice only and don't 
 ```bash
 python3 github-action/test_review.py
 ```
+
+## License
+
+[MIT](LICENSE)
