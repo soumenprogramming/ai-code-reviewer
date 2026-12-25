@@ -16,6 +16,7 @@ import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.http.HttpClient;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -34,6 +35,17 @@ class AiCodeReviewerApplicationTests {
 		CodeReviewResponse response = controller.review(new CodeReviewRequest("Java", "public class Demo { }"));
 
 		assertTrue(response.review().contains("Summary:"));
+	}
+
+	@Test
+	void reviewBatchReturnsOneReviewPerSnippet() {
+		CodeReviewController controller = createController();
+		List<CodeReviewResponse> responses = controller.reviewBatch(List.of(
+			new CodeReviewRequest("Java", "public class A { }"),
+			new CodeReviewRequest("Java", "public class B { }")
+		));
+
+		assertEquals(2, responses.size());
 	}
 
 	@Test
