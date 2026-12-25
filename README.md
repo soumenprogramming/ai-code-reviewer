@@ -198,7 +198,10 @@ The application reads secrets and runtime config from environment variables.
 | `OPENAI_API_KEY` | Required for live AI review | OpenAI API key used by `OpenAiReviewClient` |
 | `GITHUB_TOKEN` | Required for PR review | GitHub token used to fetch pull request files |
 | `APP_AI_ENABLED` | Optional | Enables/disables live AI integration. Defaults to `true` |
-| `APP_AI_MODEL` | Optional | OpenAI model name. Defaults to `gpt-5.4-mini` |
+| `APP_AI_MODEL` | Optional | OpenAI model name. Defaults to `gpt-5.5` |
+| `APP_AI_MAX_REVIEWS_PER_DAY` | Optional | Daily limit on AI reviews. Defaults to `50` |
+| `APP_AI_MAX_PROMPT_CHARS` | Optional | Largest review accepted, in characters. Defaults to `200000` |
+| `GITHUB_ALLOW_PRIVATE_REPOS` | Optional | Allows reviews of private repositories. Defaults to `false` |
 | `PORT` | Optional | Server port. Defaults to `8080` |
 
 Example:
@@ -207,7 +210,7 @@ Example:
 export OPENAI_API_KEY="your_openai_api_key"
 export GITHUB_TOKEN="your_github_token"
 export APP_AI_ENABLED=true
-export APP_AI_MODEL="gpt-5.4-mini"
+export APP_AI_MODEL="gpt-5.5"
 ```
 
 Do not hardcode API keys in `application.properties` or Java source files.
@@ -260,7 +263,7 @@ The PR review feature needs `GITHUB_TOKEN`.
 
 For public repositories, a fine-grained token with read-only repository access is enough.
 
-For private repositories, the token must have permission to read repository contents and pull requests.
+Private repositories are refused by default, because the app has no login and anyone who can open it could read their code through your token. If only trusted people can reach your copy, set `GITHUB_ALLOW_PRIVATE_REPOS=true` and use a token that can read repository contents and pull requests.
 
 The app does not post comments to GitHub. It only reads the PR diff and shows the AI review inside the application UI.
 
@@ -279,6 +282,8 @@ When AI is disabled or unavailable, the placeholder implementation can return a 
 ```text
 CodeReviewService -> AiReviewClient -> PlaceholderAiReviewClient
 ```
+
+Live reviews have a daily limit and a size limit. The daily count is kept in memory, so each running instance has its own and it restarts with the app. Set a monthly spending limit in your OpenAI account as well.
 
 This design keeps the AI provider separate from the rest of the application logic.
 
@@ -327,7 +332,7 @@ Example:
 
 Handled cases include:
 
-- missing request body
+- missing or invalid request body
 - missing language or code
 - missing PR URL
 - invalid GitHub PR URL
@@ -335,6 +340,7 @@ Handled cases include:
 - GitHub API failures
 - invalid OpenAI API key
 - OpenAI quota or rate-limit errors
+- daily review limit reached, or a review that is too large
 - unexpected server errors
 
 Stack traces are not exposed in browser responses.

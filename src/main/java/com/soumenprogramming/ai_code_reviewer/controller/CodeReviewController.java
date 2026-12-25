@@ -49,7 +49,7 @@ public class CodeReviewController {
 		return new CodeReviewResponse(review);
 	}
 
-	@GetMapping("/reviews/pull-request")
+	@PostMapping("/reviews/pull-request")
 	@ResponseStatus(HttpStatus.OK)
 	public CodeReviewResponse reviewPullRequestWithRules(@RequestBody RuleBasedPullRequestReviewRequest request) {
 		validateRuleBasedPullRequestReviewRequest(request);

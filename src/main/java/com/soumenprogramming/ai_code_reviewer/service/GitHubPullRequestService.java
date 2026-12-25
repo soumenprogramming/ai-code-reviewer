@@ -27,8 +27,10 @@ import tools.jackson.databind.ObjectMapper;
 public class GitHubPullRequestService {
 
 	private static final Pattern PR_URL_PATTERN = Pattern.compile(
-		"^https://github\\.com/([^/]+)/([^/]+)/pull/(\\d+)(?:/.*)?(?:\\?.*)?$"
+		"^https://github\\.com/([\\w-]+)/([\\w.-]+)/pull/(\\d+)(?:/.*)?(?:\\?.*)?$"
 	);
+
+	private static final String NOT_FOUND_MESSAGE = "Pull request not found, or this app cannot access it.";
 
 	private final HttpClient httpClient;
 	private final ObjectMapper objectMapper;
@@ -43,6 +45,7 @@ public class GitHubPullRequestService {
 	public PullRequestReviewData fetchPullRequestReviewData(String prUrl) {
 		ensureTokenPresent();
 		PullRequestCoordinates coordinates = parsePullRequestUrl(prUrl);
+		ensureRepositoryAllowed(coordinates);
 		List<PullRequestFile> files = fetchChangedFiles(coordinates);
 		return new PullRequestReviewData(coordinates, prUrl, files);
 	}
@@ -67,18 +70,40 @@ public class GitHubPullRequestService {
 		);
 	}
 
+	private void ensureRepositoryAllowed(PullRequestCoordinates coordinates) {
+		if (gitHubProperties.isAllowPrivateRepos()) {
+			return;
+		}
+
+		HttpResponse<String> response = sendRequest(newRequest(buildRepositoryUri(coordinates)));
+		if (isPrivate(response.body())) {
+			// Same answer as a missing pull request, so private repositories aren't revealed.
+			throw new ApplicationException(HttpStatus.NOT_FOUND, NOT_FOUND_MESSAGE);
+		}
+	}
+
+	private boolean isPrivate(String repositoryJson) {
+		try {
+			return objectMapper.readTree(repositoryJson).path("private").asBoolean(true);
+		} catch (JacksonException exception) {
+			return true;
+		}
+	}
+
+	private HttpRequest newRequest(URI uri) {
+		return HttpRequest.newBuilder(uri)
+			.header("Accept", "application/vnd.github+json")
+			.header("Authorization", "Bearer " + gitHubProperties.getToken().trim())
+			.header("X-GitHub-Api-Version", "2022-11-28")
+			.GET()
+			.build();
+	}
+
 	private List<PullRequestFile> fetchChangedFiles(PullRequestCoordinates coordinates) {
 		List<PullRequestFile> files = new ArrayList<>();
 
 		for (int page = 1; page <= 10; page++) {
-			HttpRequest request = HttpRequest.newBuilder(buildFilesUri(coordinates, page))
-				.header("Accept", "application/vnd.github+json")
-				.header("Authorization", "Bearer " + gitHubProperties.getToken().trim())
-				.header("X-GitHub-Api-Version", "2022-11-28")
-				.GET()
-				.build();
-
-			HttpResponse<String> response = sendRequest(request);
+			HttpResponse<String> response = sendRequest(newRequest(buildFilesUri(coordinates, page)));
 			GitHubFileResponse[] pageFiles = parseFilesResponse(response.body());
 			if (pageFiles.length == 0) {
 				break;
@@ -106,17 +131,20 @@ public class GitHubPullRequestService {
 		return files;
 	}
 
-	private URI buildFilesUri(PullRequestCoordinates coordinates, int page) {
-		String owner = URLEncoder.encode(coordinates.owner(), StandardCharsets.UTF_8);
-		String repo = URLEncoder.encode(coordinates.repo(), StandardCharsets.UTF_8);
-		String url = "%s/repos/%s/%s/pulls/%d/files?per_page=100&page=%d".formatted(
+	private URI buildRepositoryUri(PullRequestCoordinates coordinates) {
+		return URI.create("%s/repos/%s/%s".formatted(
 			trimTrailingSlash(gitHubProperties.getApiBaseUrl()),
-			owner,
-			repo,
+			URLEncoder.encode(coordinates.owner(), StandardCharsets.UTF_8),
+			URLEncoder.encode(coordinates.repo(), StandardCharsets.UTF_8)
+		));
+	}
+
+	private URI buildFilesUri(PullRequestCoordinates coordinates, int page) {
+		return URI.create("%s/pulls/%d/files?per_page=100&page=%d".formatted(
+			buildRepositoryUri(coordinates),
 			coordinates.pullNumber(),
 			page
-		);
-		return URI.create(url);
+		));
 	}
 
 	private HttpResponse<String> sendRequest(HttpRequest request) {
@@ -156,7 +184,7 @@ public class GitHubPullRequestService {
 		String fallbackMessage = switch (response.statusCode()) {
 			case 401 -> "GitHub token is invalid. Update GITHUB_TOKEN and try again.";
 			case 403 -> "GitHub access was denied. Check that GITHUB_TOKEN can read this repository.";
-			case 404 -> "Pull request not found, or your GitHub token cannot access it.";
+			case 404 -> NOT_FOUND_MESSAGE;
 			default -> "GitHub request failed. Please try again later.";
 		};
 

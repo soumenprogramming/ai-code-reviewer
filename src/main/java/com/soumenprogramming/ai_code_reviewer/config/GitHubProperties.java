@@ -7,6 +7,7 @@ public class GitHubProperties {
 
 	private String token;
 	private String apiBaseUrl = "https://api.github.com";
+	private boolean allowPrivateRepos = false;
 
 	public String getToken() {
 		return token;
@@ -22,5 +23,13 @@ public class GitHubProperties {
 
 	public void setApiBaseUrl(String apiBaseUrl) {
 		this.apiBaseUrl = apiBaseUrl;
+	}
+
+	public boolean isAllowPrivateRepos() {
+		return allowPrivateRepos;
+	}
+
+	public void setAllowPrivateRepos(boolean allowPrivateRepos) {
+		this.allowPrivateRepos = allowPrivateRepos;
 	}
 }
